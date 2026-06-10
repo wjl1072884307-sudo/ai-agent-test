@@ -14,6 +14,11 @@ class FakeEngine:
         return self.result
 
 
+class FailingEngine:
+    def ocr(self, _image):
+        raise RuntimeError("engine exploded")
+
+
 def test_read_returns_text_blocks_sorted_by_position() -> None:
     engine = FakeEngine(
         [
@@ -103,3 +108,11 @@ def test_engine_singleton_lazy_loads_once() -> None:
 def test_invalid_image_raises_ocr_error() -> None:
     with pytest.raises(OCRError, match="dtype"):
         OCRReader(engine=FakeEngine([])).read(np.zeros((10, 10), dtype=np.float32))
+
+
+def test_ocr_error_includes_underlying_reason() -> None:
+    image = np.full((20, 20, 3), 255, dtype=np.uint8)
+    image[0, 0] = 0
+
+    with pytest.raises(OCRError, match="engine exploded"):
+        OCRReader(engine=FailingEngine()).read(image)

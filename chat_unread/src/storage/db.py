@@ -241,14 +241,18 @@ class ConversationRepository:
                 unread_conversations = session.scalar(
                     select(func.count()).select_from(Conversation).where(Conversation.unread_count > 0)
                 )
-                unread_messages = session.scalar(select(func.coalesce(func.sum(Conversation.unread_count), 0)))
+                visible_unread_messages = session.scalar(select(func.coalesce(func.sum(Conversation.unread_count), 0)))
+                latest_scan_total = session.scalar(
+                    select(Scan.total).order_by(Scan.started_at.desc(), Scan.id.desc()).limit(1)
+                )
                 candidates = session.scalar(select(func.count()).select_from(CandidateModel))
                 last_scan_at = session.scalar(select(func.max(Scan.finished_at)))
                 if last_scan_at is None:
                     last_scan_at = session.scalar(select(func.max(Scan.started_at)))
+                unread_messages = max(int(visible_unread_messages or 0), int(latest_scan_total or 0))
                 return StatsDTO(
                     unread_conversations=int(unread_conversations or 0),
-                    unread_messages=int(unread_messages or 0),
+                    unread_messages=unread_messages,
                     candidates=int(candidates or 0),
                     last_scan_at=last_scan_at,
                 )

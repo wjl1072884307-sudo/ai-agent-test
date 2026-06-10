@@ -13,7 +13,7 @@ from src.models.contracts import (
     StatsDTO,
     SummaryDTO,
 )
-from src.web.app import _format_datetime, _sender_role, render_dashboard
+from src.web.app import _format_datetime, _sender_role, main, render_dashboard
 
 
 class RerunCalled(Exception):
@@ -39,10 +39,12 @@ class FakeColumn(FakeContext):
 
 
 class FakeStreamlit:
-    def __init__(self, pressed: set[str] | None = None):
+    def __init__(self, pressed: set[str] | None = None, uploaded: object | None = None):
         self.calls: list[tuple[str, tuple, dict]] = []
         self.pressed = pressed or set()
         self.query_params: dict[str, str] = {}
+        self.session_state: dict[str, object] = {}
+        self.uploaded = uploaded
 
     def _record(self, name: str, *args, **kwargs):
         self.calls.append((name, args, kwargs))
@@ -103,6 +105,22 @@ class FakeStreamlit:
     def success(self, text: str):
         self._record("success", text)
 
+    def error(self, text: str):
+        self._record("error", text)
+
+    def file_uploader(self, label: str, **kwargs):
+        self._record("file_uploader", label, **kwargs)
+        return self.uploaded
+
+
+class FakeUpload:
+    def __init__(self, data: bytes, name: str):
+        self._data = data
+        self.name = name
+
+    def getvalue(self) -> bytes:
+        return self._data
+
 
 class FakeConversationRepository:
     def __init__(self, item: ConversationDTO, detail: ConversationDetailDTO):
@@ -153,16 +171,20 @@ def _fixture_data():
     return item, detail, stats
 
 
+def _result() -> ScanResult:
+    return ScanResult(scan_id=1, total=1, succeeded=1, failed=0)
+
+
 def test_render_dashboard_lists_unread_conversations() -> None:
     item, detail, stats = _fixture_data()
     repo = FakeConversationRepository(item, detail)
     fake_st = FakeStreamlit()
 
-    render_dashboard(conversations=repo, stats=stats, run_scan=lambda: ScanResult(scan_id=1, total=0, succeeded=0, failed=0), st_module=fake_st)
+    render_dashboard(conversations=repo, stats=stats, import_image=lambda _data, _name: _result(), st_module=fake_st)
 
     assert repo.list_limit == 50
     assert repo.detail_id is None
-    assert ("metric", ("Unread chats", 1), {}) in fake_st.calls
+    assert ("metric", ("Unread contacts", 1), {}) in fake_st.calls
     assert any(call[0] == "markdown" and "Alice" in call[1][0] for call in fake_st.calls)
     assert any(call[0] == "write" and call[1][0] == "Interested in the role" for call in fake_st.calls)
 
@@ -173,7 +195,7 @@ def test_render_dashboard_shows_detail_from_query_param() -> None:
     fake_st = FakeStreamlit()
     fake_st.query_params["conversation_id"] = "7"
 
-    render_dashboard(conversations=repo, stats=stats, run_scan=lambda: ScanResult(scan_id=1, total=0, succeeded=0, failed=0), st_module=fake_st)
+    render_dashboard(conversations=repo, stats=stats, import_image=lambda _data, _name: _result(), st_module=fake_st)
 
     assert repo.list_limit is None
     assert repo.detail_id == 7
@@ -182,21 +204,89 @@ def test_render_dashboard_shows_detail_from_query_param() -> None:
     assert any(call[0] == "write" and call[1][0] == "Name: Alice" for call in fake_st.calls)
 
 
-def test_render_dashboard_start_scan_button_runs_scan_and_reruns() -> None:
+def test_render_dashboard_import_button_imports_and_reruns() -> None:
     item, detail, stats = _fixture_data()
     repo = FakeConversationRepository(item, detail)
-    fake_st = FakeStreamlit(pressed={"Start Scan"})
-    calls = {"scan": 0}
+    fake_st = FakeStreamlit(pressed={"Import Image"}, uploaded=FakeUpload(b"img-bytes", "shot.png"))
+    calls = {"import": 0, "last_args": None}
 
-    def run_scan() -> ScanResult:
-        calls["scan"] += 1
-        return ScanResult(scan_id=3, total=2, succeeded=2, failed=0)
+    def import_image(data: bytes, name: str) -> ScanResult:
+        calls["import"] += 1
+        calls["last_args"] = (data, name)
+        return ScanResult(scan_id=3, total=1, succeeded=1, failed=0)
 
     with pytest.raises(RerunCalled):
-        render_dashboard(conversations=repo, stats=stats, run_scan=run_scan, st_module=fake_st)
+        render_dashboard(conversations=repo, stats=stats, import_image=import_image, st_module=fake_st)
 
-    assert calls["scan"] == 1
-    assert any(call[0] == "success" and "total 2" in call[1][0] for call in fake_st.calls)
+    assert calls["import"] == 1
+    assert calls["last_args"] == (b"img-bytes", "shot.png")
+    assert fake_st.session_state["import_notice"] == {
+        "level": "success",
+        "message": "Import complete: detected 1 total unread messages; saved 1 visible unread contacts (scan 3)",
+    }
+
+
+def test_render_dashboard_preserves_import_failure_notice() -> None:
+    item, detail, stats = _fixture_data()
+    repo = FakeConversationRepository(item, detail)
+    fake_st = FakeStreamlit(pressed={"Import Image"}, uploaded=FakeUpload(b"bad-bytes", "bad.png"))
+
+    def import_image(_data: bytes, _name: str) -> tuple[ScanResult, str]:
+        return ScanResult(scan_id=4, total=1, succeeded=0, failed=1), "OCR failed: boom"
+
+    with pytest.raises(RerunCalled):
+        render_dashboard(conversations=repo, stats=stats, import_image=import_image, st_module=fake_st)
+
+    assert fake_st.session_state["import_notice"] == {
+        "level": "error",
+        "message": "Import failed: OCR failed: boom",
+    }
+
+
+def test_render_dashboard_displays_saved_import_notice() -> None:
+    item, detail, stats = _fixture_data()
+    repo = FakeConversationRepository(item, detail)
+    fake_st = FakeStreamlit()
+    fake_st.session_state["import_notice"] = {"level": "error", "message": "Import failed: OCR failed"}
+
+    render_dashboard(conversations=repo, stats=stats, import_image=lambda _data, _name: _result(), st_module=fake_st)
+
+    assert any(call[0] == "error" and call[1][0] == "Import failed: OCR failed" for call in fake_st.calls)
+    assert "import_notice" not in fake_st.session_state
+
+
+def test_main_import_callback_tolerates_importer_without_last_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = {}
+
+    class FakeSettings:
+        database_url = "sqlite:///:memory:"
+
+    class FakeConversations:
+        def get_stats(self):
+            return StatsDTO(unread_conversations=0, unread_messages=0, candidates=0)
+
+    class FakeRepositories:
+        conversations = FakeConversations()
+
+    class FakeImporter:
+        def import_image(self, _data: bytes, label: str):
+            assert label == "shot.png"
+            return ScanResult(scan_id=9, total=1, succeeded=0, failed=1)
+
+    def fake_render_dashboard(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr("src.web.app.st.set_page_config", lambda **_kwargs: None)
+    monkeypatch.setattr("src.web.app.get_settings", lambda: FakeSettings())
+    monkeypatch.setattr("src.web.app.get_repositories", lambda _url: FakeRepositories())
+    monkeypatch.setattr("src.web.app.build_default_importer", lambda _settings, _repositories: FakeImporter())
+    monkeypatch.setattr("src.web.app.render_dashboard", fake_render_dashboard)
+
+    main()
+    result, error = captured["import_image"](b"img", "shot.png")
+
+    assert result.failed == 1
+    assert error is None
 
 
 def test_format_helpers() -> None:

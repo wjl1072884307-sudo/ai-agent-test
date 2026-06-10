@@ -46,14 +46,25 @@ class OCRReader:
             return []
 
         try:
-            raw = self._get_engine().ocr(image, cls=self.use_angle_cls)
+            raw = self._run_engine(self._get_engine(), image)
             blocks = [_to_text_block(item) for item in _iter_ocr_items(raw)]
             blocks = [block for block in blocks if block is not None]
             return _sort_blocks(blocks)
         except OCRError:
             raise
         except Exception as exc:
-            raise OCRError("OCR failed") from exc
+            raise OCRError(f"OCR failed: {exc}") from exc
+
+    def _run_engine(self, engine: Any, image: np.ndarray) -> Any:
+        """Call the OCR engine across PaddleOCR versions.
+
+        New PaddleOCR deprecates ``ocr(cls=...)`` in favor of ``predict(image)``;
+        older versions only expose ``ocr``. Prefer ``predict`` when available.
+        """
+
+        if hasattr(engine, "predict"):
+            return list(engine.predict(image))
+        return engine.ocr(image)
 
     def read_plain(self, img: np.ndarray) -> str:
         """Return plain text joined in top-to-bottom, left-to-right order."""
@@ -77,7 +88,16 @@ class OCRReader:
         except ImportError as exc:
             raise OCRError("paddleocr is required for OCRReader") from exc
 
-        return PaddleOCR(use_angle_cls=self.use_angle_cls, lang=self.lang)
+        # enable_mkldnn=False avoids a oneDNN crash on newer PaddleOCR/Paddle
+        # (NotImplementedError: ConvertPirAttribute2RuntimeAttribute). Fall back
+        # to the older constructor signature if these kwargs are unsupported.
+        try:
+            return PaddleOCR(lang=self.lang, enable_mkldnn=False)
+        except (TypeError, ValueError):
+            try:
+                return PaddleOCR(use_angle_cls=self.use_angle_cls, lang=self.lang)
+            except (TypeError, ValueError):
+                return PaddleOCR(lang=self.lang)
 
 
 def _validate_image(image: np.ndarray) -> np.ndarray:

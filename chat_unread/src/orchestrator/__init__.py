@@ -1,8 +1,8 @@
-"""Scan orchestration package."""
+"""Image import orchestration package."""
 
-from src.orchestrator.runner import ScanOptions, ScanOrchestrator
+from src.orchestrator.image_import import ImageImporter, ImageImportError
 
 __all__ = [
-    "ScanOptions",
-    "ScanOrchestrator",
+    "ImageImporter",
+    "ImageImportError",
 ]

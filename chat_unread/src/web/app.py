@@ -1,4 +1,4 @@
-"""Streamlit dashboard for unread conversation scan results."""
+"""Streamlit dashboard for imported chat screenshots."""
 
 from __future__ import annotations
 
@@ -10,15 +10,10 @@ import streamlit as st
 from src.ai.client import LLMClient
 from src.ai.extractor import CandidateExtractor
 from src.ai.summarizer import ConversationSummarizer
-from src.automation.actions import UIController
-from src.capture.screenshot import ScreenCapturer
-from src.capture.window import WindowLocator
 from src.config.settings import Settings
-from src.detector.badge_count import BadgeCounter
-from src.detector.unread import UnreadDetector
 from src.models.contracts import ConversationDetailDTO, ConversationDTO, ScanResult, StatsDTO
 from src.ocr.reader import OCRReader
-from src.orchestrator.runner import ScanOptions, ScanOrchestrator
+from src.orchestrator.image_import import ImageImporter
 from src.storage.db import ConversationRepository, Database, ScanRepository
 
 
@@ -47,7 +42,7 @@ def get_repositories(database_url: str) -> AppRepositories:
     )
 
 
-def build_default_orchestrator(settings: Settings, repositories: AppRepositories) -> ScanOrchestrator:
+def build_default_importer(settings: Settings, repositories: AppRepositories) -> ImageImporter:
     llm_client = None
     if settings.llm_api_key:
         llm_client = LLMClient(
@@ -56,13 +51,7 @@ def build_default_orchestrator(settings: Settings, repositories: AppRepositories
             model=settings.llm_model,
         )
 
-    return ScanOrchestrator(
-        settings=settings,
-        window_locator=WindowLocator(),
-        capturer=ScreenCapturer(),
-        detector=UnreadDetector(hsv_ranges=(settings.badge_color_hsv_range,)),
-        badge_counter=BadgeCounter(),
-        ui=UIController(),
+    return ImageImporter(
         ocr=OCRReader(),
         summarizer=ConversationSummarizer(llm_client),
         extractor=CandidateExtractor(llm_client),
@@ -75,11 +64,13 @@ def render_dashboard(
     *,
     conversations: ConversationRepository,
     stats: StatsDTO,
-    run_scan: Callable[[], ScanResult],
+    import_image: Callable[[bytes, str], ScanResult | tuple[ScanResult, str | None]],
     st_module: Any = st,
 ) -> None:
-    st_module.title("Unread Dashboard")
-    _render_top_bar(stats, run_scan, st_module)
+    st_module.title("Chat Screenshot OCR")
+    _render_top_bar(stats, st_module)
+    _render_import_notice(st_module)
+    _render_image_import(import_image, st_module)
     _render_stats(stats, st_module)
 
     detail_id = _query_detail_id(st_module)
@@ -89,30 +80,76 @@ def render_dashboard(
         _render_list(conversations.list_unread(limit=50), st_module)
 
 
-def _render_top_bar(stats: StatsDTO, run_scan: Callable[[], ScanResult], st_module: Any) -> None:
-    left, right = st_module.columns([3, 1])
-    last_scan = _format_datetime(stats.last_scan_at) if stats.last_scan_at else "-"
-    left.caption(f"Last scan: {last_scan}")
-    if right.button("Start Scan", type="primary", use_container_width=True):
-        with st_module.spinner("Scanning..."):
-            result = run_scan()
-        st_module.success(
-            f"Scan complete: total {result.total}, success {result.succeeded}, failed {result.failed}"
-        )
+def _render_image_import(
+    import_image: Callable[[bytes, str], ScanResult | tuple[ScanResult, str | None]],
+    st_module: Any,
+) -> None:
+    uploaded = st_module.file_uploader(
+        "Drop or choose a chat screenshot",
+        type=["png", "jpg", "jpeg", "bmp", "webp"],
+        accept_multiple_files=False,
+        key="image_import_uploader",
+    )
+    if uploaded is None:
+        return
+
+    if st_module.button("Import Image", type="primary"):
+        with st_module.spinner("Recognizing image..."):
+            result, error = _normalize_import_response(import_image(uploaded.getvalue(), uploaded.name))
+        if result.succeeded:
+            _set_import_notice(
+                st_module,
+                "success",
+                f"Import complete: detected {result.total} total unread messages; "
+                f"saved {result.succeeded} visible unread contacts (scan {result.scan_id})",
+            )
+        else:
+            detail = error or "Please check that the image is readable and contains chat text."
+            _set_import_notice(st_module, "error", f"Import failed: {detail}")
         st_module.rerun()
+
+
+def _normalize_import_response(
+    response: ScanResult | tuple[ScanResult, str | None],
+) -> tuple[ScanResult, str | None]:
+    if isinstance(response, tuple):
+        return response
+    return response, None
+
+
+def _render_import_notice(st_module: Any) -> None:
+    notice = st_module.session_state.pop("import_notice", None)
+    if not notice:
+        return
+
+    level = notice.get("level")
+    message = notice.get("message", "")
+    if level == "success":
+        st_module.success(message)
+    else:
+        st_module.error(message)
+
+
+def _set_import_notice(st_module: Any, level: str, message: str) -> None:
+    st_module.session_state["import_notice"] = {"level": level, "message": message}
+
+
+def _render_top_bar(stats: StatsDTO, st_module: Any) -> None:
+    last_scan = _format_datetime(stats.last_scan_at) if stats.last_scan_at else "-"
+    st_module.caption(f"Last import: {last_scan}")
 
 
 def _render_stats(stats: StatsDTO, st_module: Any) -> None:
     col1, col2, col3 = st_module.columns(3)
-    col1.metric("Unread chats", stats.unread_conversations)
-    col2.metric("Unread messages", stats.unread_messages)
-    col3.metric("Candidates", stats.candidates)
+    col1.metric("Unread contacts", stats.unread_conversations)
+    col2.metric("Total unread messages", stats.unread_messages)
+    col3.metric("Structured rows", stats.candidates)
 
 
 def _render_list(items: list[ConversationDTO], st_module: Any) -> None:
-    st_module.subheader("Unread conversations")
+    st_module.subheader("Unread contacts")
     if not items:
-        st_module.info("No unread conversations")
+        st_module.info("No imported conversations yet")
         return
 
     for item in items:
@@ -133,17 +170,17 @@ def _render_detail(detail: ConversationDetailDTO, st_module: Any) -> None:
         st_module.rerun()
 
     st_module.subheader(f"{detail.contact or 'Unknown contact'} conversation")
-    st_module.caption(f"{detail.unread_count} unread messages")
+    st_module.caption(f"{detail.unread_count} imported messages")
 
     left, right = st_module.columns([3, 2])
     with left:
-        st_module.markdown("#### Messages")
+        st_module.markdown("#### OCR Messages")
         if not detail.messages:
             st_module.info("No messages")
         for message in detail.messages:
             st_module.chat_message(_sender_role(message.sender)).write(message.text)
 
-        st_module.markdown("#### AI summary")
+        st_module.markdown("#### Summary")
         if detail.summary and detail.summary.text:
             st_module.write(detail.summary.text)
             st_module.caption(f"Model: {detail.summary.model} | {_format_datetime(detail.summary.created_at)}")
@@ -202,17 +239,22 @@ def _format_datetime(value: Any) -> str:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Unread Dashboard", layout="wide")
+    st.set_page_config(page_title="Chat Screenshot OCR", layout="wide")
     settings = get_settings()
     repositories = get_repositories(settings.database_url)
 
-    def run_scan() -> ScanResult:
-        orchestrator = build_default_orchestrator(settings, repositories)
-        return orchestrator.run_scan(ScanOptions(scroll_pages=settings.scroll_pages))
+    def import_image(data: bytes, name: str) -> tuple[ScanResult, str | None]:
+        importer = build_default_importer(settings, repositories)
+        result = importer.import_image(data, label=name)
+        return result, getattr(importer, "last_error", None)
 
     try:
         stats = repositories.conversations.get_stats()
-        render_dashboard(conversations=repositories.conversations, stats=stats, run_scan=run_scan)
+        render_dashboard(
+            conversations=repositories.conversations,
+            stats=stats,
+            import_image=import_image,
+        )
     except Exception as exc:
         st.error(f"Failed to load dashboard: {exc}")
 
