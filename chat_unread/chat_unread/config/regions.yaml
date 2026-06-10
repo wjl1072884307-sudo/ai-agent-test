@@ -1,0 +1,12 @@
+# BOSS 直聘区域配置（基于 1605x1011 截图估算）
+# bbox 格式: [x, y, width, height]，相对窗口左上角
+# 注意: 这是程序分析推算的起点值，建议用 calibrate.py 手动框选校准更准。
+list_area:
+  description: Chat session list area used by detector.
+  bbox: [80, 200, 280, 800]
+chat_area:
+  description: Active conversation message area used by OCR.
+  bbox: [360, 60, 280, 900]
+card_area:
+  description: Candidate/message card area used by extractor.
+  bbox: [645, 60, 900, 880]
