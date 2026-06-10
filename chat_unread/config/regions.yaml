@@ -1,0 +1,11 @@
+# Sample screen regions. Replace bbox values after calibration.
+# bbox format: [x, y, width, height]
+list_area:
+  description: Chat session list area used by detector.
+  bbox: [0, 0, 320, 900]
+chat_area:
+  description: Active conversation message area used by OCR.
+  bbox: [320, 0, 960, 900]
+card_area:
+  description: Candidate/message card area used by extractor.
+  bbox: [360, 120, 880, 640]
