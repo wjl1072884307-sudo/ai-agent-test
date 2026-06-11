@@ -1,0 +1,2 @@
+"""Message domain module."""
+

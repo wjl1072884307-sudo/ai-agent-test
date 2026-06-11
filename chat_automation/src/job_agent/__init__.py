@@ -1,0 +1,2 @@
+"""Job agent domain module."""
+

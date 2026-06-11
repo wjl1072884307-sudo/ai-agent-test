@@ -1,0 +1,15 @@
+app:
+  name: AI 招聘自动回复 Agent
+  env: local
+
+llm:
+  provider: mock
+  openai_model: gpt-4o-mini
+  deepseek_model: deepseek-chat
+
+database:
+  url: sqlite:///data/chat_automation.db
+
+follow_up:
+  interval_hours: 24
+

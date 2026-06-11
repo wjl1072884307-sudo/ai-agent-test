@@ -1,0 +1,2 @@
+"""Candidate memory domain module."""
+
